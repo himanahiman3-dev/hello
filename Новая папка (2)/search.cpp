@@ -546,6 +546,80 @@ bool Search::Worker::iterative_deepening() {
                 rootMoves[0].inexactLower = true;
         }
 
+        // Prefer a sound material sacrifice among the three strongest root candidates.
+        // In single-PV mode, non-PV root moves retain their smoothed averageScore.
+        if (!threads.stop && !skill.enabled() && !rootPos.checkers() && rootMoves.size() > 1
+            && !rootMoves[0].is_inexact())
+        {
+            auto rootScore = [](const RootMove& rm) -> Value {
+                return rm.score != -VALUE_INFINITE && !rm.is_inexact() ? rm.score : rm.averageScore;
+            };
+
+            const Value bestScore = rootScore(rootMoves[0]);
+
+            if (bestScore != -VALUE_INFINITE && !is_decisive(bestScore))
+            {
+                // Keep the current best move, then find the two strongest alternatives.
+                std::array<usize, 3> topRootMoves{0, rootMoves.size(), rootMoves.size()};
+
+                for (usize i = 1; i < rootMoves.size(); ++i)
+                {
+                    const Value score = rootScore(rootMoves[i]);
+                    if (score == -VALUE_INFINITE)
+                        continue;
+
+                    for (usize rank = 1; rank < topRootMoves.size(); ++rank)
+                    {
+                        const usize current = topRootMoves[rank];
+                        if (current == rootMoves.size() || score > rootScore(rootMoves[current]))
+                        {
+                            for (usize j = topRootMoves.size() - 1; j > rank; --j)
+                                topRootMoves[j] = topRootMoves[j - 1];
+
+                            topRootMoves[rank] = i;
+                            break;
+                        }
+                    }
+                }
+
+                for (usize rank = 1; rank < topRootMoves.size(); ++rank)
+                {
+                    const usize candidateIndex = topRootMoves[rank];
+                    if (candidateIndex == rootMoves.size())
+                        break;
+
+                    RootMove& candidate = rootMoves[candidateIndex];
+                    const Value candidateScore = rootScore(candidate);
+
+                    if (candidateScore == -VALUE_INFINITE || candidateScore < bestScore - 40
+                        || (bestScore >= VALUE_ZERO && candidateScore < -100)
+                        || candidate.tbRank != rootMoves[0].tbRank || candidate.pv.empty()
+                        || rootPos.see_ge(candidate.pv[0], 0) || is_decisive(candidateScore))
+                        continue;
+
+                    // A non-PV move has no exact full-depth score yet. Promote its
+                    // searched average and keep only the root move in its PV.
+                    if (candidate.score == -VALUE_INFINITE || candidate.is_inexact())
+                    {
+                        candidate.score = candidate.uciScore = candidateScore;
+                        candidate.pv.resize(1);
+                        candidate.unset_inexact();
+                    }
+
+                    std::rotate(rootMoves.begin(), rootMoves.begin() + candidateIndex,
+                                rootMoves.begin() + candidateIndex + 1);
+
+                    if (mainThread)
+                    {
+                        main_manager()->output_pv(*this, threads, tt, rootDepth);
+                        uciPvSent = true;
+                    }
+
+                    break;
+                }
+            }
+        }
+
         // Have we found a "mate in x" after a completed iteration?
         if (limits.mate && !threads.stop && is_mate_or_mated(rootMoves[0].score)
             && VALUE_MATE - std::abs(rootMoves[0].score) <= 2 * limits.mate)

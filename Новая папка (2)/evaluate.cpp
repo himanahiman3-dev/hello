@@ -59,6 +59,19 @@ Value Eval::evaluate(const Eval::NNUE::Network&     network,
     int material = 534 * pos.count<PAWN>() + pos.non_pawn_material();
     int v        = nnue + (nnue * i64(material) + optimism * i64(7675)) / 91000;
 
+    // Add a small, capped bonus for controlling squares around the enemy king.
+    const Color us = pos.side_to_move();
+    Bitboard kingRing = Attacks::attacks_bb<KING>(pos.square<KING>(~us));
+    int attackedKingRingSquares = 0;
+    while (kingRing)
+    {
+        const Square sq = pop_lsb(kingRing);
+        if (pos.attackers_to(sq) & pos.pieces(us))
+            ++attackedKingRingSquares;
+    }
+    if (attackedKingRingSquares > 1)
+        v += std::min(12, 3 * (attackedKingRingSquares - 1));
+
     // Damp down the evaluation linearly when shuffling
     v -= v * pos.rule50_count() / 199;
 
